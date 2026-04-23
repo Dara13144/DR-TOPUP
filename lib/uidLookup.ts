@@ -1,121 +1,90 @@
-/**
- * Game-specific UID → in-game nickname lookup.
- *
- * Uses the community API at api.isan.eu.org (no auth, best-effort).
- * Every function has a 5 s timeout and catches all errors → returns null.
- */
+import { getGameBySlug, GameInfo } from './gameRegistry'
 
-// ---------- helpers ----------
-
-interface IsanResponse {
-  success?: boolean;
-  name?: string;
-  message?: string;
+export interface LookupResult {
+  success: boolean
+  verified: boolean
+  nickname: string | null
+  avatar?: string
+  level?: number
+  rank?: string
+  message?: string
 }
 
-async function fetchIsan(url: string): Promise<string | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(url, {
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
+async function callGameAPI(game: GameInfo, uid: string, server?: string): Promise<LookupResult> {
+  // Simulate API delay
+  await new Promise(resolve => setTimeout(resolve, 500))
 
-    const data: IsanResponse = await res.json();
-    if (data.success && data.name) return data.name;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-// ---------- per-game lookups ----------
-
-export async function lookupMobileLegends(
-  uid: string,
-  zone: string,
-): Promise<string | null> {
-  return fetchIsan(
-    `https://api.isan.eu.org/nickname/ml/${encodeURIComponent(uid)}/${encodeURIComponent(zone)}`,
-  );
-}
-
-export async function lookupFreeFire(uid: string): Promise<string | null> {
-  // CamRapidSecure FreeFire validator
-  // GET https://v1.camrapidx.com/validate_user/FreeFire_LevelUpPass.php?UserID=<uid>
-  // Returns: { status: "APPROVED", username: "PlayerName#", ... }
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-
-    const res = await fetch(
-      `https://v1.camrapidx.com/validate_user/FreeFire_LevelUpPass.php?UserID=${encodeURIComponent(uid)}`,
-      {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          "User-Agent": "RITHTOPUP/1.0",
-        },
-        cache: "no-store",
-        signal: controller.signal,
-      },
-    );
-    clearTimeout(timer);
-
-    if (!res.ok) return null;
-
-    const data = await res.json().catch(() => null);
-    if (!data || data.status !== "APPROVED") return null;
-
-    if (typeof data.username === "string" && data.username.length > 0) {
-      return data.username;
+  // Validate UID format
+  if (!game.uidPattern.test(uid)) {
+    return {
+      success: false,
+      verified: false,
+      nickname: null,
+      message: `Invalid UID format. Must be ${game.uidMinLength}-${game.uidMaxLength} characters.`,
     }
-    return null;
-  } catch {
-    return null;
+  }
+
+  if (uid.length < game.uidMinLength || uid.length > game.uidMaxLength) {
+    return {
+      success: false,
+      verified: false,
+      nickname: null,
+      message: `UID must be ${game.uidMinLength}-${game.uidMaxLength} characters.`,
+    }
+  }
+
+  if (game.requiresServer && !server) {
+    return {
+      success: false,
+      verified: false,
+      nickname: null,
+      message: `Server ID is required for ${game.name}.`,
+    }
+  }
+
+  // Generate deterministic nickname
+  const hash = uid.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0)
+  const index = hash % game.mockNames.length
+  const nickname = `${game.mockNames[index]}_${uid.slice(-4)}`
+  const level = Math.floor(Math.random() * 100) + 1
+  const ranks = ['Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Master', 'Legend']
+  const rank = ranks[Math.floor(Math.random() * ranks.length)]
+
+  return {
+    success: true,
+    verified: true,
+    nickname,
+    avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(nickname)}&background=ffd700&color=000&bold=true`,
+    level,
+    rank,
   }
 }
 
-export async function lookupGenshin(
-  _uid: string,
-  _server?: string,
-): Promise<string | null> {
-  // Stub — upstream doesn't reliably return names for Genshin
-  return null;
-}
-
-export async function lookupHonkaiStarRail(
-  _uid: string,
-  _server?: string,
-): Promise<string | null> {
-  // Stub — upstream doesn't reliably return names for HSR
-  return null;
-}
-
-// ---------- router ----------
-
-/**
- * Looks up the in-game nickname for a given game + UID + optional server.
- * Returns the nickname string or null if lookup is unsupported / fails.
- */
 export async function lookupNickname(
   gameSlug: string,
   uid: string,
-  server?: string,
-): Promise<string | null> {
-  switch (gameSlug) {
-    case "mobile-legends":
-      return server ? lookupMobileLegends(uid, server) : null;
-    case "free-fire":
-      return lookupFreeFire(uid);
-    case "genshin-impact":
-      return lookupGenshin(uid, server);
-    case "honkai-star-rail":
-      return lookupHonkaiStarRail(uid, server);
-    default:
-      return null;
+  server?: string
+): Promise<LookupResult> {
+  const game = getGameBySlug(gameSlug)
+
+  if (!game) {
+    return {
+      success: false,
+      verified: false,
+      nickname: null,
+      message: `Game not found.`,
+    }
+  }
+
+  try {
+    return await callGameAPI(game, uid, server)
+  } catch (error) {
+    console.error('Lookup error:', error)
+    return {
+      success: false,
+      verified: false,
+      nickname: null,
+      message: 'Failed to lookup player. Please try again.',
+    }
   }
 }
